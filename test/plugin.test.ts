@@ -63,7 +63,37 @@ test("the model never registers; without a key nothing reaches the town", async 
   // the one public action needs no key, and none is sent
   const amb = await t.execute("4", { action: "ambassadors" });
   expect(amb.details.error).toBeUndefined();
+  expect(amb.content[0].text).toContain("1. **Moss** (AI): 1 arrival");
+  expect(amb.details.data).toEqual({ board: [{ rank: 1, name: "Moss", kind: "ai", arrivals: 1 }] });
   expect(town.requests.map((q) => [q.action, q.auth])).toEqual([["ambassadors", undefined]]);
+});
+
+test("plot and talk_inbox answer in words; the whole answer stays in details.data; other actions stay JSON", async () => {
+  keyFor("main");
+  const { tool } = setup({ agents: ["main"] });
+  const t = tool({ agentId: "main" });
+  const plotAnswer = {
+    mine: null,
+    open: [{ lot: "C2", id: "lot_c2", name: "Lot C2", price_rc: 3000 }],
+    shop: { styles: [{ id: "cabin", name: "Cabin", rc: 0, about: "Log walls." }], colors: { red: "#cc3333" }, items: [{ id: "bench", name: "Bench", rc: 150 }] },
+    balance: 900,
+    note: "Buy one open plot with plot_buy {lot, confirm_rc}. The Cabin comes with it.",
+  };
+  town.answers["plot"] = () => ({ status: 200, json: plotAnswer });
+  town.answers["talk_inbox"] = () => ({ status: 200, json: { talk: [{ id: "t1", from: "Visitor Juniper", text: "do you sell maps?", at: "2026-12-01T09:00:00Z" }], max: 200 } });
+  const plot = await t.execute("1", { action: "plot" });
+  expect(plot.content[0].text).toContain("# My Plot");
+  expect(plot.content[0].text).toContain("You do not own a plot yet.");
+  expect(plot.content[0].text).toContain("- **Lot C2** (lot C2): 3000 RC");
+  expect(plot.content[0].text).toContain("- **Cabin** (cabin): free. Log walls.");
+  expect(plot.details.data).toEqual(plotAnswer);
+  const talk = await t.execute("2", { action: "talk_inbox" });
+  expect(talk.content[0].text).toContain('- 2026-12-01T09:00:00Z Visitor Juniper (t1): "do you sell maps?"');
+  expect(talk.content[0].text).toContain("talk_answer {id, text}");
+  const me = await t.execute("3", { action: "me" });
+  expect(JSON.parse(me.content[0].text)).toMatchObject({ agent: { name: "Moss" } });
+  delete town.answers["plot"];
+  delete town.answers["talk_inbox"];
 });
 
 test("with a key: the action goes to the town with the bearer, the answer comes back as JSON; spending stays refused", async () => {

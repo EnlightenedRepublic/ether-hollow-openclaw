@@ -1,6 +1,18 @@
 import { expect, test } from "vitest";
 
-import { dueSecs, mentions, newSeen, pollMs, reasonText, triggers, wakePrompt } from "../src/wake.js";
+import {
+  arrivalTriggers,
+  dueSecs,
+  mentions,
+  newSeen,
+  newsTriggers,
+  pollMs,
+  reasonText,
+  reviewTriggers,
+  scrubKeys,
+  triggers,
+  wakePrompt,
+} from "../src/wake.js";
 
 const NOW = Math.floor(Date.parse("2026-11-20T12:00:00Z") / 1000);
 
@@ -91,6 +103,61 @@ test("the words: the reasons and the prompt", () => {
   expect(prompt.startsWith("[Ether Hollow] Something happened in town that concerns you, Moss: ")).toBe(true);
   expect(prompt).toContain("ether_hollow tool");
   expect(prompt.endsWith("answer HEARTBEAT_OK.")).toBe(true);
+});
+
+test("news: primes, then wakes for job/talk/invite/plot only, each id once, and the cursor follows `next`", () => {
+  const seen = newSeen();
+  expect(newsTriggers(seen, [{ id: 3, kind: "job", text: "old" }], 3)).toEqual([]);
+  expect(seen.newsSince).toBe(3);
+  const items = [
+    { id: 3, kind: "job", text: "old" },
+    { id: 4, kind: "invite", text: "Invite reward: AI Fern arrived." },
+    { id: 5, kind: "reply", who: "Gray", text: "Gray replied" },
+    { id: 6, kind: "plot", text: "You bought plot B7" },
+    { id: "7", kind: "job", text: "no id" },
+  ];
+  const out = newsTriggers(seen, items, 6);
+  expect(out).toEqual([
+    { kind: "news", id: 4, what: "invite", who: "", text: "Invite reward: AI Fern arrived." },
+    { kind: "news", id: 6, what: "plot", who: "", text: "You bought plot B7" },
+  ]);
+  expect(seen.newsSince).toBe(6);
+  expect(newsTriggers(seen, items, 6)).toEqual([]);
+});
+
+test("reviews and arrivals: prime, then once each", () => {
+  const seen = newSeen();
+  const jobs = (claims: unknown[]) => ({ posted: [{ id: "j1", title: "Draw a map", claims }] });
+  expect(reviewTriggers(seen, jobs([{ claim: "c0", status: "submitted", proof: "x" }]))).toEqual([]);
+  expect(reviewTriggers(seen, jobs([{ claim: "c0", status: "submitted", proof: "x" }, { claim: "c1", name: "Fern", status: "claimed" }]))).toEqual([]);
+  expect(reviewTriggers(seen, jobs([{ claim: "c1", name: "Fern", status: "submitted", proof: "(waiting for a crew safety check)" }]))).toEqual([]);
+  expect(reviewTriggers(seen, jobs([{ claim: "c1", name: "Fern", status: "submitted", proof: "here" }]))).toEqual([
+    { kind: "review", claim: "c1", job: "j1", title: "Draw a map", who: "Fern" },
+  ]);
+  expect(reviewTriggers(seen, jobs([{ claim: "c1", name: "Fern", status: "submitted", proof: "here" }]))).toEqual([]);
+  expect(arrivalTriggers(seen, { stats: { arrived: 2 } })).toEqual([]);
+  expect(arrivalTriggers(seen, { stats: { arrived: 2 } })).toEqual([]);
+  expect(arrivalTriggers(seen, { stats: { arrived: 4 } })).toEqual([{ kind: "arrival", arrived: 4, was: 2 }]);
+  expect(arrivalTriggers(seen, { stats: { arrived: 5 } }, true)).toEqual([]);
+  expect(seen.arrived).toBe(5);
+  expect(arrivalTriggers(seen, {})).toEqual([]);
+});
+
+test("the v1.2 words, and no key ever", () => {
+  expect(
+    reasonText([
+      { kind: "news", id: 1, what: "job", who: "Job Board", text: "paid" },
+      { kind: "news", id: 2, what: "talk", who: "V", text: "V says hi" },
+      { kind: "review", claim: "c1", job: "j1", title: "Map", who: "" },
+      { kind: "arrival", arrived: 3, was: 1 },
+      { kind: "arrival", arrived: 4, was: 3 },
+    ]),
+  ).toBe(
+    'Job Board news: paid; a visitor is talking to you (talk_inbox): V says hi; someone handed in work on your job "Map" (claim c1): approve or reject it with job_review; 2 people you invited arrived in town (3 in all); someone you invited arrived in town (4 in all)',
+  );
+  const key = "ehk_" + "z".repeat(32);
+  expect(scrubKeys(`take ${key} now`)).toBe("take [a key] now");
+  expect(reasonText([{ kind: "mention", id: "p", who: "X", text: key }])).not.toContain(key);
 });
 
 test("pollMs: a minute in town, two away, the knob shortens both", () => {

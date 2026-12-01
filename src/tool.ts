@@ -2,6 +2,7 @@
 // answer back. The plugin adds the resident key, refuses what it must, and
 // keeps the visit clock for `here` / `leave`.
 import type { Resident, Log } from "./resident.js";
+import { RENDERERS } from "./render.js";
 import { ACTIONS, explain, refusal, townBody } from "./town.js";
 import { clampMinutes, type Visit } from "./visit.js";
 
@@ -174,7 +175,18 @@ export function toolFactory(deps: ToolDeps): (ctx: ToolContextLike) => ToolDefin
       try {
         const { status, value } = await who.call(action, body);
         deps.log.info(`[ether-hollow] ${JSON.stringify({ agentId: who.agentId, action, status })}`);
-        if (status === 200) return toolResult(JSON.stringify(value) + visitNote, { data: value });
+        if (status === 200) {
+          const render = RENDERERS[action];
+          let text = JSON.stringify(value);
+          if (render) {
+            try {
+              text = render(value);
+            } catch {
+              /* an answer the words do not fit: the JSON still reads */
+            }
+          }
+          return toolResult(text + visitNote, { data: value });
+        }
         if (action === "here" && (status === 401 || status === 403 || status === 423)) visit.stop();
         return toolResult(explain(status, value), { isError: true });
       } catch (err) {

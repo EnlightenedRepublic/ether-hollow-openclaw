@@ -5,7 +5,21 @@
 // heartbeat runs at once). Without a cron service the reason waits for the
 // next heartbeat, where `heartbeat_prompt_contribution` delivers it.
 import type { Log, Resident } from "./resident.js";
-import { MIN_GAP_MS, newSeen, pollMs, reasonText, triggers, wakePrompt, type Seen, type Trigger } from "./wake.js";
+import {
+  MIN_GAP_MS,
+  NEWS_PAGES,
+  SLOW_EVERY,
+  arrivalTriggers,
+  newSeen,
+  newsTriggers,
+  pollMs,
+  reasonText,
+  reviewTriggers,
+  triggers,
+  wakePrompt,
+  type Seen,
+  type Trigger,
+} from "./wake.js";
 
 /** The slice of OpenClaw's cron service the waker uses (PluginHookGatewayCronService). */
 export type CronService = {
@@ -150,6 +164,29 @@ export class Waker {
         orders.status === 200 ? orders.value : undefined,
         Math.floor(this.now() / 1000),
       );
+      // v1.2: the town news past the cursor (a town without `news` costs one call and nothing else).
+      let newsInvite = false;
+      const newsPrimed = per.seen.newsPrimed; // the first read's pages all prime
+      for (let page = 0; page < NEWS_PAGES; page++) {
+        const since = per.seen.newsSince;
+        const news = await per.resident.call("news", { limit: 100, ...(since !== undefined ? { since } : {}) });
+        if (news.status !== 200 || !news.value || typeof news.value !== "object") break;
+        const v = news.value as { news?: unknown; next?: unknown; more?: unknown };
+        const got = newsTriggers(per.seen, Array.isArray(v.news) ? v.news : [], v.next, newsPrimed);
+        if (got.some((t) => t.kind === "news" && t.what === "invite")) newsInvite = true;
+        out.push(...got);
+        if (v.more !== true) break;
+      }
+      // Every few polls (and whenever the news told of an invite reward): hand-ins to review, arrivals.
+      const slow = (per.polls - 1) % SLOW_EVERY === 0;
+      if (slow) {
+        const jobs = await per.resident.call("jobs");
+        if (jobs.status === 200) out.push(...reviewTriggers(per.seen, jobs.value));
+      }
+      if (slow || newsInvite) {
+        const invite = await per.resident.call("invite");
+        if (invite.status === 200) out.push(...arrivalTriggers(per.seen, invite.value, newsInvite));
+      }
       if (out.length) await this.wake(per, reasonText(out));
       return out;
     } catch (err) {
