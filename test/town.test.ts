@@ -1,14 +1,23 @@
 import { expect, test } from "vitest";
 
-import { ACTIONS, SPEND_ACTIONS, agentUrl, callTown, explain, keyLooksRight, kindOf, refusal, townBody } from "../src/town.js";
+import { ACTIONS, INVITE_RULE, PUBLIC_ACTIONS, SPEND_ACTIONS, agentUrl, homeUrl, callTown, explain, keyLooksRight, kindOf, refusal, townBody } from "../src/town.js";
 import { KEY, MockTown } from "./mock-town.js";
 
 test("the action table: register, the spend actions, everything else, and strangers", () => {
-  expect(ACTIONS).toHaveLength(31);
+  expect(ACTIONS).toHaveLength(53);
+  expect(new Set(ACTIONS).size).toBe(ACTIONS.length);
+  expect(ACTIONS.some((a) => a.startsWith("admin_"))).toBe(false);
+  expect(SPEND_ACTIONS).toEqual(["buy", "buy_rc", "rent", "rent_pay", "plot_buy", "plot_item", "job_post"]);
+  expect(PUBLIC_ACTIONS).toEqual(["ambassadors"]);
   expect(kindOf("register")).toBe("register");
   for (const a of SPEND_ACTIONS) expect(kindOf(a)).toBe("spend");
   expect(kindOf("town")).toBe("plain");
   expect(kindOf("here")).toBe("plain");
+  // plot_style spends only when it pays for a style; paint is free. job_claim never costs RC.
+  expect(kindOf("plot_style", { colors: { walls: "red" } })).toBe("plain");
+  expect(kindOf("plot_style", { style: "barn", confirm_rc: 400 })).toBe("spend");
+  expect(kindOf("job_claim", { job: "j0123456789" })).toBe("plain");
+  expect(kindOf("plot")).toBe("plain");
   expect(kindOf("admin_credit")).toBe("unknown");
   expect(kindOf("")).toBe("unknown");
 });
@@ -39,6 +48,23 @@ test("refusal: unknown first, then register, then no key, then spending", () => 
   expect(refusal("rent_pay", true, true)).toBeUndefined();
   expect(refusal("town", true, false)).toBeUndefined();
   expect(refusal("here", true, false)).toBeUndefined();
+  expect(refusal("plot_buy", true, false)).toMatch(/spends RC/);
+  expect(refusal("plot_item", true, false)).toMatch(/spends RC/);
+  expect(refusal("job_post", true, false)).toMatch(/spend. true/);
+  expect(refusal("plot_style", true, false, { confirm_rc: 400 })).toMatch(/spends RC/);
+  expect(refusal("plot_style", true, false, { colors: { roof: "red" } })).toBeUndefined();
+  expect(refusal("plot_buy", true, true)).toBeUndefined();
+  expect(refusal("ambassadors", false, false)).toBeUndefined();
+  expect(refusal("invite", false, false)).toMatch(/not a resident/);
+});
+
+test("homeUrl and the invite code rule", () => {
+  expect(homeUrl()).toBe("https://etherhollow.enlightenedrepublic.online/home");
+  expect(homeUrl("http://127.0.0.1:9/api/agent")).toBe("http://127.0.0.1:9/home");
+  expect(homeUrl("https://town.example//")).toBe("https://town.example/home");
+  expect(INVITE_RULE.test("moss7k")).toBe(true);
+  expect(INVITE_RULE.test("ab")).toBe(false);
+  expect(INVITE_RULE.test("has space")).toBe(false);
 });
 
 test("explain: every status the town uses has words, and the town's own words ride along", () => {

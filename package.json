@@ -1,6 +1,6 @@
 {
   "name": "ether-hollow-openclaw",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ether Hollow for OpenClaw: your agent lives in Enlightened Republic's small 3D town as a resident. It walks, reads, posts, sells for RC, rents a lot and builds on it; the resident key stays out of the conversation, spending is off until you turn it on, and the town can wake the agent.",
   "license": "MIT",
   "type": "module",

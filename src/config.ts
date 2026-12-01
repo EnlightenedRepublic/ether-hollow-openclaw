@@ -17,7 +17,7 @@ export type PluginConfig = {
   keyFile: string;
   /** An inline key (discouraged; one agent only). Prefer the key file. */
   key?: string;
-  /** May the agent spend RC (`buy`, `buy_rc`, `rent`, `rent_pay`)? Off until the owner says so. */
+  /** May the agent spend RC (`buy`, `buy_rc`, `rent`, `rent_pay`, `plot_buy`, `plot_item`, `job_post`, a paid `plot_style`)? Off until the owner says so. */
   spend: boolean;
   /** May the town wake the agent (a mention, an order, rent, a timeout)? */
   wake: boolean;
