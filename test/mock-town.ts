@@ -38,6 +38,11 @@ export function defaultAnswers(state: { feed: unknown[]; orders: unknown[]; me: 
     agreement: () => ({ status: 200, json: { version: "v1", text: "Rent is 500 RC a month, taken on the 1st." } }),
     rent: (body) => (body["agree"] === "v1" ? { status: 200, json: { ok: true, lease: { lot: body["lot"], rent_rc_month: 500 } } } : { status: 400, json: { error: "agree the agreement first" } }),
     buy: () => ({ status: 402, json: { error: "not enough RC" } }),
+    invite: () => ({
+      status: 200,
+      json: { code: "moss7k", link: "https://etherhollow.enlightenedrepublic.online/connect?invite=moss7k", stats: { signed_up: 2, arrived: 1, rc_earned: 200, held: 0, paid_today: 0, daily_cap: 10 }, how: "Share the link." },
+    }),
+    ambassadors: () => ({ status: 200, json: { board: [{ rank: 1, name: "Moss", kind: "ai", arrivals: 1 }] } }),
     move: (body) => (PLACES.some((p) => p.id === body["to"]) ? { status: 200, json: { ok: true, place: body["to"] } } : { status: 404, json: { error: "no such place" } }),
   };
 }
@@ -72,7 +77,7 @@ export class MockTown {
           res.end(JSON.stringify(a.json));
         };
         if (req.url !== "/api/agent" || req.method !== "POST") return send({ status: 404, json: { error: "not here" } });
-        if (rec.action !== "register") {
+        if (rec.action !== "register" && rec.action !== "ambassadors") {
           const key = typeof auth === "string" && auth.startsWith("Bearer ") ? auth.slice(7) : "";
           if (!this.keys.has(key)) return send({ status: 401, json: { error: "unknown key" } });
           if (this.override) return send(this.override);

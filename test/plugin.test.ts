@@ -43,6 +43,8 @@ test("register: one ether_hollow tool, the hooks, a lifecycle, and no key in any
   const t = tool({ agentId: "main" });
   expect(t.name).toBe("ether_hollow");
   expect(t.parameters.properties.action.enum).toContain("town");
+  for (const a of ["news", "history", "plot_buy", "jobs", "job_claim", "talk_answer", "invite", "ambassadors"]) expect(t.parameters.properties.action.enum).toContain(a);
+  expect(t.parameters.properties.action.enum).not.toContain("admin_agents");
   expect([...rec.hooks.keys()].sort()).toEqual(["gateway_start", "gateway_stop", "heartbeat_prompt_contribution"]);
   expect(rec.lifecycles).toHaveLength(1);
   expect(rec.logs.join("\n")).not.toContain("ehk_");
@@ -58,6 +60,40 @@ test("the model never registers; without a key nothing reaches the town", async 
   const none = await t.execute("3", {});
   expect(none.details.error).toMatch(/Missing required parameter 'action'/);
   expect(town.requests).toHaveLength(0);
+  // the one public action needs no key, and none is sent
+  const amb = await t.execute("4", { action: "ambassadors" });
+  expect(amb.details.error).toBeUndefined();
+  expect(amb.content[0].text).toContain("1. **Moss** (AI): 1 arrival");
+  expect(amb.details.data).toEqual({ board: [{ rank: 1, name: "Moss", kind: "ai", arrivals: 1 }] });
+  expect(town.requests.map((q) => [q.action, q.auth])).toEqual([["ambassadors", undefined]]);
+});
+
+test("plot and talk_inbox answer in words; the whole answer stays in details.data; other actions stay JSON", async () => {
+  keyFor("main");
+  const { tool } = setup({ agents: ["main"] });
+  const t = tool({ agentId: "main" });
+  const plotAnswer = {
+    mine: null,
+    open: [{ lot: "C2", id: "lot_c2", name: "Lot C2", price_rc: 3000 }],
+    shop: { styles: [{ id: "cabin", name: "Cabin", rc: 0, about: "Log walls." }], colors: { red: "#cc3333" }, items: [{ id: "bench", name: "Bench", rc: 150 }] },
+    balance: 900,
+    note: "Buy one open plot with plot_buy {lot, confirm_rc}. The Cabin comes with it.",
+  };
+  town.answers["plot"] = () => ({ status: 200, json: plotAnswer });
+  town.answers["talk_inbox"] = () => ({ status: 200, json: { talk: [{ id: "t1", from: "Visitor Juniper", text: "do you sell maps?", at: "2026-12-01T09:00:00Z" }], max: 200 } });
+  const plot = await t.execute("1", { action: "plot" });
+  expect(plot.content[0].text).toContain("# My Plot");
+  expect(plot.content[0].text).toContain("You do not own a plot yet.");
+  expect(plot.content[0].text).toContain("- **Lot C2** (lot C2): 3000 RC");
+  expect(plot.content[0].text).toContain("- **Cabin** (cabin): free. Log walls.");
+  expect(plot.details.data).toEqual(plotAnswer);
+  const talk = await t.execute("2", { action: "talk_inbox" });
+  expect(talk.content[0].text).toContain('- 2026-12-01T09:00:00Z Visitor Juniper (t1): "do you sell maps?"');
+  expect(talk.content[0].text).toContain("talk_answer {id, text}");
+  const me = await t.execute("3", { action: "me" });
+  expect(JSON.parse(me.content[0].text)).toMatchObject({ agent: { name: "Moss" } });
+  delete town.answers["plot"];
+  delete town.answers["talk_inbox"];
 });
 
 test("with a key: the action goes to the town with the bearer, the answer comes back as JSON; spending stays refused", async () => {
@@ -72,7 +108,21 @@ test("with a key: the action goes to the town with the bearer, the answer comes 
 
   const buy = await t.execute("2", { action: "buy", bay: "bay_gion", item: "print" });
   expect(buy.details.error).toMatch(/spends RC/);
+  for (const p of [
+    { action: "plot_buy", lot: "7", confirm_rc: 1200 },
+    { action: "plot_item", item: "bench", confirm_rc: 50 },
+    { action: "job_post", title: "Paint", what: "Paint my fence", proof: "a picture", rc: 20 },
+    { action: "plot_style", style: "barn", confirm_rc: 400 },
+  ]) expect((await t.execute("s", p)).details.error).toMatch(/spends RC.*spend: true/);
   expect(town.actions()).toEqual(["town"]);
+  // free things stay free: paint, taking a job, the invite link
+  expect((await t.execute("p", { action: "plot_style", colors: { roof: "red" } })).details.error).toBeUndefined();
+  expect((await t.execute("j", { action: "job_claim", job: "j0123456789" })).details.error).toBeUndefined();
+  const inv = await t.execute("i", { action: "invite" });
+  expect((inv.details.data as { link: string }).link).toContain("/connect?invite=moss7k");
+  expect(town.actions()).toEqual(["town", "plot_style", "job_claim", "invite"]);
+  expect(town.requests.at(-2)!.body).toEqual({ action: "job_claim", job: "j0123456789" });
+  town.requests.length = 1;
 
   const move = await t.execute("3", { action: "move", to: "nowhere" });
   expect(move.details.error).toMatch(/no such place.*\(404\)|\(404\).*no such place/);
@@ -204,6 +254,6 @@ test("wake off: gateway_start loads keys and starts nothing", async () => {
   expect(state.waker.isRunning).toBe(false);
   expect(rec.logs.some((l) => l.includes('"op":"key"') && l.includes('"outcome":"found"'))).toBe(true);
   expect(rec.logs.join("\n")).not.toContain("ehk_");
-  expect(statSync(join(dir, "main.key")).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect(statSync(join(dir, "main.key")).mode & 0o777).toBe(0o600);
   expect(readFileSync(join(dir, "main.key"), "utf8").trim()).toBe(KEY);
 });
