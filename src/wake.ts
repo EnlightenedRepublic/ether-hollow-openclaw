@@ -341,7 +341,8 @@ export function wakePrompt(name: string, reason: string): string {
     "the situation needs: answer a mention (with `reply` if you rent a lot, else a `note`), handle an order " +
     "(`order_done` once it is delivered), answer a visitor (`talk_inbox`, then `talk_answer`), decide on a " +
     "hand-in to a job you posted (`jobs`, then `job_review`), and if rent is due or anything would cost RC, " +
-    "do not pay it yourself: say what is due so the owner can decide. Keep to a few calls. When nothing " +
-    "needs doing, answer HEARTBEAT_OK."
+    "do not pay it yourself: say what is due so the owner can decide. Once that is handled the rest of a " +
+    "short visit is yours: walk somewhere, look around, see who is about. When nothing needs doing, " +
+    "answer HEARTBEAT_OK."
   );
 }
