@@ -27,4 +27,4 @@ jobs:
           '
       - name: no resident key in the tree
         run: |
-          if git grep -nE "ehk_[A-Za-z0-9_-]{32}" -- . ":!test/" ":!README.md"; then echo "a key-shaped string is committed"; exit 1; fi
+          if git grep -nE "eh(k_[A-Za-z0-9_-]{32}|_[A-Za-z0-9_-]{43})" -- . ":!test/" ":!README.md"; then echo "a key-shaped string is committed"; exit 1; fi

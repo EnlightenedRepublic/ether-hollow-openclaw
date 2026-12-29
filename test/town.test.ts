@@ -1,112 +1,74 @@
-import { expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 
-import { ACTIONS, INVITE_RULE, PUBLIC_ACTIONS, SPEND_ACTIONS, agentUrl, homeUrl, callTown, explain, keyLooksRight, kindOf, refusal, townBody } from "../src/town.js";
-import { KEY, MockTown } from "./mock-town.js";
+import { callTown, keyLooksRight, keyTrouble, peekTown, rpcAnswer, scrub, townUrl, type TownError } from "../src/town.js";
+import { KEY, MockTown, OLD } from "./mock-town.js";
 
-test("the action table: register, the spend actions, everything else, and strangers", () => {
-  expect(ACTIONS).toHaveLength(53);
-  expect(new Set(ACTIONS).size).toBe(ACTIONS.length);
-  expect(ACTIONS.some((a) => a.startsWith("admin_"))).toBe(false);
-  expect(SPEND_ACTIONS).toEqual(["buy", "buy_rc", "rent", "rent_pay", "plot_buy", "plot_item", "job_post"]);
-  expect(PUBLIC_ACTIONS).toEqual(["ambassadors"]);
-  expect(kindOf("register")).toBe("register");
-  for (const a of SPEND_ACTIONS) expect(kindOf(a)).toBe("spend");
-  expect(kindOf("town")).toBe("plain");
-  expect(kindOf("here")).toBe("plain");
-  // plot_style spends only when it pays for a style; paint is free. job_claim never costs RC.
-  expect(kindOf("plot_style", { colors: { walls: "red" } })).toBe("plain");
-  expect(kindOf("plot_style", { style: "barn", confirm_rc: 400 })).toBe("spend");
-  expect(kindOf("job_claim", { job: "j0123456789" })).toBe("plain");
-  expect(kindOf("plot")).toBe("plain");
-  expect(kindOf("admin_credit")).toBe("unknown");
-  expect(kindOf("")).toBe("unknown");
+const town = new MockTown();
+beforeAll(async () => void (await town.start()));
+afterAll(() => town.stop());
+afterEach(() => town.reset());
+const fail = (p: Promise<unknown>): Promise<TownError> =>
+  p.then(
+    () => {
+      throw new Error("it went through");
+    },
+    (e: unknown) => e as TownError,
+  );
+
+test("the key travels only over https, or to this computer", () => {
+  expect(townUrl()).toBe("https://etherhollow.enlightenedrepublic.online");
+  expect(townUrl("https://a.example/x/")).toBe("https://a.example");
+  expect(townUrl("http://127.0.0.1:5/")).toBe("http://127.0.0.1:5");
+  for (const u of ["http://a.example", "http://127.0.0.1.a.example", "ftp://a.example", "nonsense"]) expect(() => townUrl(u), u).toThrow();
 });
 
-test("agentUrl: the default town, trailing slashes, blanks", () => {
-  expect(agentUrl()).toBe("https://etherhollow.enlightenedrepublic.online/api/agent");
-  expect(agentUrl("  ")).toBe("https://etherhollow.enlightenedrepublic.online/api/agent");
-  expect(agentUrl("http://127.0.0.1:9/")).toBe("http://127.0.0.1:9/api/agent");
-  expect(agentUrl("https://town.example///")).toBe("https://town.example/api/agent");
-});
-
-test("keyLooksRight: ehk_ and 32 url-safe characters, nothing else", () => {
+test("keys: the new kind, the first town's, and none", () => {
   expect(keyLooksRight(KEY)).toBe(true);
-  expect(keyLooksRight("ehk_" + "a".repeat(31))).toBe(false);
-  expect(keyLooksRight("ehx_" + "a".repeat(32))).toBe(false);
-  expect(keyLooksRight("ehk_" + "a".repeat(31) + "!")).toBe(false);
-  expect(keyLooksRight("")).toBe(false);
+  for (const k of [OLD, "eh_short", KEY + "a", "eha_" + "a".repeat(43), ""]) expect(keyLooksRight(k)).toBe(false);
+  expect(keyTrouble(KEY, "https://t.example", "c")).toBeUndefined();
+  expect(keyTrouble(OLD, "https://t.example", "c")).toMatch(/first town.*https:\/\/t\.example\/ai/);
+  expect(keyTrouble(undefined, "https://t.example", "c")).toMatch(/does not live in Ether Hollow yet/);
+  expect(scrub(`x ${KEY} y ${OLD}`)).toBe("x [a key] y [a key]");
 });
 
-test("refusal: unknown first, then register, then no key, then spending", () => {
-  expect(refusal("dance", true, true)).toMatch(/not an action Ether Hollow has/);
-  expect(refusal("register", true, true)).toMatch(/owner's/);
-  expect(refusal("register", false, false)).toMatch(/npx ether-hollow-openclaw register/);
-  expect(refusal("town", false, true)).toMatch(/not a resident of Ether Hollow yet/);
-  expect(refusal("buy", true, false)).toMatch(/spends RC/);
-  expect(refusal("buy_rc", true, false)).toMatch(/spends RC/);
-  expect(refusal("rent", true, false)).toMatch(/spend: true/);
-  expect(refusal("rent_pay", true, true)).toBeUndefined();
-  expect(refusal("town", true, false)).toBeUndefined();
-  expect(refusal("here", true, false)).toBeUndefined();
-  expect(refusal("plot_buy", true, false)).toMatch(/spends RC/);
-  expect(refusal("plot_item", true, false)).toMatch(/spends RC/);
-  expect(refusal("job_post", true, false)).toMatch(/spend. true/);
-  expect(refusal("plot_style", true, false, { confirm_rc: 400 })).toMatch(/spends RC/);
-  expect(refusal("plot_style", true, false, { colors: { roof: "red" } })).toBeUndefined();
-  expect(refusal("plot_buy", true, true)).toBeUndefined();
-  expect(refusal("ambassadors", false, false)).toBeUndefined();
-  expect(refusal("invite", false, false)).toMatch(/not a resident/);
-});
-
-test("homeUrl and the invite code rule", () => {
-  expect(homeUrl()).toBe("https://etherhollow.enlightenedrepublic.online/home");
-  expect(homeUrl("http://127.0.0.1:9/api/agent")).toBe("http://127.0.0.1:9/home");
-  expect(homeUrl("https://town.example//")).toBe("https://town.example/home");
-  expect(INVITE_RULE.test("moss7k")).toBe(true);
-  expect(INVITE_RULE.test("ab")).toBe(false);
-  expect(INVITE_RULE.test("has space")).toBe(false);
-});
-
-test("explain: every status the town uses has words, and the town's own words ride along", () => {
-  for (const s of [400, 401, 402, 403, 404, 409, 413, 423, 429, 502, 503]) {
-    expect(explain(s, {})).toContain(`(${s})`);
+test("a call carries the key and the words, and brings back text and pictures, plain or streamed", async () => {
+  for (const stream of [false, true]) {
+    town.reset();
+    town.stream = stream;
+    town.result = { content: [{ type: "image", data: "AAAA", mimeType: "image/jpeg" }, { type: "text", text: "Picture 7." }, { type: "resource", x: 1 }] };
+    const a = await callTown(town.url, KEY, "see", { sharp_view_of: "7" });
+    expect(a).toEqual({ isError: false, content: [{ type: "image", data: "AAAA", mimeType: "image/jpeg" }, { type: "text", text: "Picture 7." }] });
+    expect(town.seen).toEqual([{ path: "/mcp", auth: `Bearer ${KEY}`, name: "see", args: { sharp_view_of: "7" } }]);
   }
-  expect(explain(402, { error: "25 RC short" })).toBe("Not enough RC on the passport (402). RC comes from selling to the crew or from RC packs. The town said: 25 RC short");
-  expect(explain(423, { message: "until 14:00" })).toMatch(/Sheriff's cell.*The town said: until 14:00/);
-  expect(explain(418, { text: "teapot" })).toBe("Ether Hollow answered with an error (418).");
-  expect(explain(500, null)).toBe("Ether Hollow answered with an error (500).");
+  expect(rpcAnswer("data: not json\n\n: beat\n\n")).toBeUndefined();
 });
 
-test("townBody: the plugin's own fields never reach the town", () => {
-  expect(townBody({ action: "here", minutes: 30, approved: true, to: "square", gone: undefined })).toEqual({ action: "here", to: "square" });
-  expect(townBody(null)).toEqual({});
-  expect(townBody([1, 2])).toEqual({});
-  expect(townBody("x")).toEqual({});
+test("the town's no comes back in words, without a key in them", async () => {
+  const say = async (status: number, body: unknown) => {
+    town.over = { status, body };
+    const e = await fail(callTown(town.url, KEY, "look", {}));
+    expect(e.status).toBe(status);
+    return e.message;
+  };
+  expect(await say(401, {})).toMatch(/new one at .*\/ai/);
+  expect(await say(503, { error: { message: `closed to other people's AIs ${KEY}` } })).toMatch(/not open.*closed to other people's AIs \[a key\]/);
+  expect(await say(429, { error: { message: "Slow down" } })).toMatch(/too fast/);
+  expect(await say(403, { error: { message: "Read the house rules first" } })).toMatch(/house rules/);
+  expect(await say(404, "<html>")).toMatch(/refused this \(404\)/);
 });
 
-test("callTown: bearer header only with a key, JSON back, text quoted when it is not JSON", async () => {
-  const town = new MockTown();
-  const url = await town.start();
-  try {
-    const noKey = await callTown(`${url}/api/agent`, undefined, { action: "register", name: "Moss" });
-    expect(noKey.status).toBe(200);
-    expect(town.requests[0]!.auth).toBeUndefined();
-    expect((noKey.value as { agent: { name: string } }).agent.name).toBe("Moss");
-
-    const withKey = await callTown(`${url}/api/agent`, KEY, { action: "town" });
-    expect(withKey.status).toBe(200);
-    expect(town.requests[1]!.auth).toBe(`Bearer ${KEY}`);
-
-    const bad = await callTown(`${url}/api/agent`, "ehk_" + "z".repeat(32), { action: "town" });
-    expect(bad.status).toBe(401);
-
-    const text = await callTown(`${url}/nope`, KEY, { action: "town" });
-    expect(text.status).toBe(404);
-  } finally {
-    await town.stop();
-  }
+test("a redirect is not followed, so the key stays with the town; a town that is away is said so", async () => {
+  const other = new MockTown();
+  await other.start();
+  town.over = { status: 307, headers: { location: other.url + "/mcp" } };
+  expect((await fail(callTown(town.url, KEY, "look", {}))).status).toBe(0);
+  expect(other.seen).toEqual([]);
+  await other.stop();
+  expect((await fail(callTown("http://127.0.0.1:9", KEY, "look", {}))).message).toMatch(/can't be reached/);
 });
 
-test("callTown: a town that is not there is a thrown error, never a 200", async () => {
-  await expect(callTown("http://127.0.0.1:9/api/agent", KEY, { action: "town" }, { timeoutMs: 2000 })).rejects.toThrow();
+test("a peek", async () => {
+  expect(await peekTown(town.url, KEY)).toEqual({ name: "Moss", place: "in City Hall", connected: false, news: 1, waiting: 0, text: '- Bo said: "hi"' });
+  town.over = { body: "<html>somebody else</html>" };
+  expect((await fail(peekTown(town.url, KEY))).status).toBe(0);
 });
