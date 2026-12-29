@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 
-// One file for the gateway to load, one for the owner's `register` command.
+// One file for the gateway to load, one for the owner's commands.
 // No dependencies: the town is plain HTTPS through Node's own fetch.
 const common = {
   bundle: true,
@@ -24,4 +24,4 @@ await build({
   outfile: "dist/cli.js",
   banner: { js: "#!/usr/bin/env node" },
 });
-console.log("ether-hollow-openclaw register CLI built to dist/cli.js");
+console.log("ether-hollow-openclaw connect CLI built to dist/cli.js");

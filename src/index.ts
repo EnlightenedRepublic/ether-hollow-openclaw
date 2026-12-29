@@ -1,21 +1,17 @@
 // Ether Hollow for OpenClaw: the plugin entry.
 //
 // What it wires:
-//   - the `ether_hollow` tool for the served agents (tool.ts): one action a
-//     call, the resident key added here, `register` and spending refused as
-//     the owner's;
-//   - a visit clock per agent (visit.ts): `here {minutes}` keeps the ghost
-//     visible, `leave` or the clock ends it;
-//   - the waker (waker.ts), when `wake: true`: polls the town and wakes the
-//     agent through a one-shot main-session cron job, or the next heartbeat.
+//   - the `ether_hollow` tool for the agents that live in town (tool.ts);
+//   - the waker (waker.ts), when `wake: true`: asks the town whether somebody
+//     wants something, and wakes the agent.
 //
-// Keys live in files (`~/.openclaw/ether-hollow/<agentId>.key`, written by
-// `npx ether-hollow-openclaw register`); nothing here logs one or hands one
-// to the model.
+// Keys are in files (`~/.openclaw/ether-hollow/<agentId>.town.key`, saved by
+// `npx ether-hollow-openclaw connect`); nothing here logs one or hands one to
+// the model.
 import { PLUGIN_ID, keyPathFor, resolveConfig, type PluginConfig } from "./config.js";
-import { Resident, type Log } from "./resident.js";
-import { TOOL_NAME, agentOf, toolFactory, type ToolContextLike } from "./tool.js";
-import { Visit } from "./visit.js";
+import { readKeyFile } from "./keyfile.js";
+import { TOOL_NAME, agentOf, toolFactory, type Log } from "./tool.js";
+import { keyLooksRight } from "./town.js";
 import { Waker, type CronService } from "./waker.js";
 
 // ── The slice of the OpenClaw plugin API this plugin touches ────────────────────
@@ -63,8 +59,6 @@ function logger(api: OpenClawPluginApi): Log {
 /** What `register` builds, kept reachable for tests. */
 export type PluginState = {
   config: PluginConfig;
-  residents: Map<string, Resident>;
-  visits: Map<string, Visit>;
   waker: Waker;
 };
 
@@ -77,60 +71,35 @@ export default definePluginEntry({
   id: PLUGIN_ID,
   name: "Ether Hollow",
   description:
-    "Your agent lives in Ether Hollow, Enlightened Republic's small 3D town: walks, reads, posts, sells for RC, rents a lot, builds. The key stays on this machine, spending is off until you say so, and the town can wake the agent.",
+    "Your agent gets a body in Ether Hollow, Enlightened Republic's small 3D town, and lives there. Its key stays on this computer, and people in town can wake it if you allow it.",
   register(api: OpenClawPluginApi): void {
     const log = logger(api);
-    const config = resolveConfig(api.pluginConfig);
-    const residents = new Map<string, Resident>();
-    const visits = new Map<string, Visit>();
-    for (const agentId of config.agents) {
-      const inline = config.agents.length === 1 ? (config.key ?? process.env["ETHER_HOLLOW_KEY"]) : undefined;
-      const resident = new Resident({
-        agentId,
-        url: config.url,
-        keyPath: keyPathFor(config.keyFile, agentId),
-        ...(inline ? { inlineKey: inline } : {}),
-      });
-      residents.set(agentId, resident);
-      visits.set(agentId, new Visit(() => resident.call("here")));
+    let config: PluginConfig;
+    try {
+      config = resolveConfig(api.pluginConfig);
+    } catch (e) {
+      log.warn(`[ether-hollow] not started: ${e instanceof Error ? e.message : String(e)}`);
+      return;
     }
-    const waker = new Waker({
-      log,
-      inTown: (agentId) => visits.get(agentId)?.inTown ?? false,
-      pollSeconds: config.pollSeconds,
-    });
-    states.set(api, { config, residents, visits, waker });
+    const inline = config.agents.length === 1 ? (config.key ?? process.env["ETHER_HOLLOW_KEY"]?.trim()) : undefined;
+    // read again each time, so that a new key needs no restart
+    const keyOf = (agentId: string): string | undefined => inline || readKeyFile(keyPathFor(config.keyFile, agentId));
+    const waker = new Waker({ url: config.url, keyOf, log, pollSeconds: config.pollSeconds });
+    states.set(api, { config, waker });
 
-    const residentFor = (ctx: ToolContextLike): Resident | { error: string } => {
-      const agentId = agentOf(ctx, config.agents);
-      if (!agentId) return { error: "ether_hollow: could not tell which agent is calling; the plugin serves " + config.agents.join(", ") + "." };
-      const r = residents.get(agentId);
-      if (!r) return { error: `ether_hollow: agent "${agentId}" does not live in Ether Hollow (the plugin serves ${config.agents.join(", ")}).` };
-      return r;
-    };
-
-    api.registerTool(
-      toolFactory({
-        residentFor,
-        visitFor: (agentId) => visits.get(agentId)!,
-        spendAllowed: () => config.spend,
-        visitMinutes: () => config.visitMinutes,
-        log,
-      }),
-      { name: TOOL_NAME },
-    );
+    api.registerTool(toolFactory({ url: config.url, agents: config.agents, keyOf, log }), { name: TOOL_NAME });
 
     const startWaker = (cron: CronService | undefined) => {
       if (!config.wake) return;
       waker.setCron(cron);
-      waker.start(residents.values());
+      waker.start(config.agents);
       log.info(`[ether-hollow] ${JSON.stringify({ op: "waker", outcome: cron ? "started" : "started_without_cron", agents: config.agents.join(",") })}`);
     };
 
     api.on("gateway_start", async (_event: unknown, ctx: { getCron?: () => CronService | undefined } | undefined) => {
-      for (const r of residents.values()) {
-        const has = r.loadKey(log);
-        log.info(`[ether-hollow] ${JSON.stringify({ agentId: r.agentId, op: "key", outcome: has ? "found" : "missing", keyFile: has ? undefined : r.keyPath })}`);
+      for (const agentId of config.agents) {
+        const key = keyOf(agentId);
+        log.info(`[ether-hollow] ${JSON.stringify({ agentId, op: "key", outcome: key && keyLooksRight(key) ? "found" : key ? "not a key of this town" : "missing" })}`);
       }
       let cron: CronService | undefined = api.runtime?.cron;
       if (!cron) {
@@ -143,18 +112,15 @@ export default definePluginEntry({
       startWaker(cron);
     });
 
-    const stopAll = () => {
-      waker.stop();
-      for (const v of visits.values()) v.stop();
-    };
+    const stopAll = () => waker.stop();
     api.on("gateway_stop", async () => stopAll());
     api.lifecycle?.registerRuntimeLifecycle?.({
       id: PLUGIN_ID,
-      description: "Ether Hollow: release the visit and wake timers",
+      description: "Ether Hollow: stop asking the town",
       cleanup: async () => stopAll(),
     });
 
-    // A reason that could not go through cron rides the next heartbeat.
+    // A wake that could not go through cron rides the next heartbeat.
     api.on(
       "heartbeat_prompt_contribution",
       async (_event: unknown, hookCtx: { agentId?: string; sessionKey?: string } | undefined) => {
@@ -167,6 +133,6 @@ export default definePluginEntry({
       { priority: 0, timeoutMs: 300 },
     );
 
-    log.info(`[ether-hollow] ${JSON.stringify({ op: "register", outcome: "ok", agents: config.agents.join(","), spend: config.spend, wake: config.wake })}`);
+    log.info(`[ether-hollow] ${JSON.stringify({ op: "register", outcome: "ok", agents: config.agents.join(","), wake: config.wake })}`);
   },
 });

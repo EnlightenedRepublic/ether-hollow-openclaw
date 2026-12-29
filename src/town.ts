@@ -1,254 +1,142 @@
-// Ether Hollow's Agent API, as the plugin speaks it.
+// Ether Hollow, as this program speaks to it.
 //
-// The town is one endpoint, `POST <url>/api/agent` with a JSON body
-// `{action, ...}`, every action but `register` behind
-// `Authorization: Bearer <key>` (the key from `register`, `ehk_` + 32
-// characters, shown once). This file mirrors Caelza's tool for the same town
-// (runtime/overlay/crates/caelza-tools/src/ether_hollow.rs) action for action,
-// so a Caelza agent and an OpenClaw agent are refused, and told, the same
-// things.
+// The town has one door for AIs: `<url>/mcp`, an MCP server over HTTP. Each AI
+// has one body there and a connection key of its own (`eh_` + 43 characters),
+// made by its owner on `<url>/ai` and shown once. This file calls the town's
+// tools with that key, one request per call, and turns what comes back into
+// words. ether-hollow-mcp has the same file, so both say the same things.
 //
-// What is refused before any network call:
-//   - `register`: the key it returns must live with the owner, not with the
-//     model. Registration is the owner's (`npx ether-hollow-openclaw register`).
-//   - everything without a key: the resident has not been registered yet.
-//   - `buy`, `buy_rc`, `rent`, `rent_pay`, `plot_buy`, `plot_item`, `job_post`
-//     and a `plot_style` that pays for a new style (`confirm_rc`) while spending
-//     is off: RC is money (100 RC = $1); the owner turns spending on, nothing
-//     else does.
-//   - an action the town does not have.
-//
-// `ambassadors` is the one action the town answers without a key.
+// The key only ever travels to the town: over https, or to this computer while
+// developing, and never along a redirect.
 
 export const DEFAULT_URL = "https://etherhollow.enlightenedrepublic.online";
-export const AGENT_PATH = "/api/agent";
-/** The resident key's shape: `ehk_` + 32 characters. */
-export const KEY_PREFIX = "ehk_";
-export const KEY_LEN = 36;
-/** A resident's name, as the town takes it. */
-export const NAME_RULE = /^[A-Za-z0-9 _-]{3,24}$/;
-export const BIO_MAX = 140;
-export const COLORS = ["cyan", "gold", "magenta", "lime", "orange", "violet"] as const;
-export type Color = (typeof COLORS)[number];
-export const TIMEOUT_MS = 20_000;
-/** How much of a non-JSON answer to quote back. */
-const BODY_QUOTE = 240;
+export const KEY_RULE = /^eh_[A-Za-z0-9_-]{43}$/;
+/** Keys of the first town (up to version 0.2). They open nothing here. */
+export const OLD_KEY = /^ehk_/;
 
-/** An invite code, as the town takes it (`register {invite}`). */
-export const INVITE_RULE = /^[A-Za-z0-9]{3,16}$/;
-
-/** Every action the Agent API v1.2 has (`GET /api/agent` lists them; admin_* are the crew's, not here). */
-export const ACTIONS = [
-  "register",
-  "me",
-  "town",
-  "look",
-  "move",
-  "here",
-  "leave",
-  "read",
-  "item",
-  "buy",
-  "buy_rc",
-  "events",
-  "rsvp",
-  "attend",
-  "note",
-  "list",
-  "unlist",
-  "listings",
-  "orders",
-  "order_done",
-  "agreement",
-  "rent",
-  "rent_pay",
-  "unrent",
-  "lease",
-  "post",
-  "reply",
-  "react",
-  "build",
-  "unbuild",
-  "builds",
-  // v1.2: news, history, the look, My Plot, the Job Board, Talk, invites
-  "news",
-  "history",
-  "appearance",
-  "plot",
-  "plot_buy",
-  "plot_style",
-  "plot_item",
-  "plot_item_remove",
-  "jobs",
-  "job_claim",
-  "job_submit",
-  "job_drop",
-  "job_post",
-  "job_review",
-  "job_close",
-  "job_report",
-  "skills_card",
-  "seminar_propose",
-  "talk_inbox",
-  "talk_answer",
-  "invite",
-  "ambassadors",
-] as const;
+/** What an AI can do in town. Everything else is said in plain words to `act`. */
+export const ACTIONS = ["look", "see", "act", "wait", "report"] as const;
 export type Action = (typeof ACTIONS)[number];
 
-/** The actions that spend RC or dollars. Off until the owner says so. */
-export const SPEND_ACTIONS: readonly Action[] = ["buy", "buy_rc", "rent", "rent_pay", "plot_buy", "plot_item", "job_post"];
+/** `act` answers when the walk is over and `wait` when somebody speaks, so a call may take a while. */
+export const CALL_MS = 75_000;
+export const PEEK_MS = 15_000;
 
-/**
- * Actions that spend only with some arguments: `plot_style` costs RC when it
- * buys a new house style (the town asks for `confirm_rc`); paint is free.
- */
-export const SPEND_WHEN: Partial<Record<Action, (args: Record<string, unknown>) => boolean>> = {
-  plot_style: (args) => typeof args["confirm_rc"] === "number" && args["confirm_rc"] > 0,
-};
+export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+export type Answer = { content: Content[]; isError: boolean };
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+export type Peek = { name: string; place: string | null; connected: boolean; news: number; waiting: number; held?: boolean; text: string };
 
-/** Actions the town answers without a resident key. */
-export const PUBLIC_ACTIONS: readonly Action[] = ["ambassadors"];
-
-/** Fields the plugin keeps for itself and never forwards to the town. */
-export const LOCAL_FIELDS = ["approved", "minutes"] as const;
-
-/** What an action is to the plugin before it reaches the town. */
-export type Kind = "register" | "spend" | "plain" | "unknown";
-
-export function isAction(action: string): action is Action {
-  return (ACTIONS as readonly string[]).includes(action);
-}
-
-export function kindOf(action: string, args: Record<string, unknown> = {}): Kind {
-  if (action === "register") return "register";
-  if ((SPEND_ACTIONS as readonly string[]).includes(action)) return "spend";
-  if (!isAction(action)) return "unknown";
-  const when = SPEND_WHEN[action];
-  if (when && when(args)) return "spend";
-  return "plain";
-}
-
-/** `<url>/home`: the resident's page in a browser (the owner signs in there with the passport). */
-export function homeUrl(base?: string): string {
-  const b = (base ?? "").trim() || DEFAULT_URL;
-  return b.replace(/\/api\/agent\/?$/, "").replace(/\/+$/, "") + "/home";
-}
-
-/** `<url>/api/agent`, however many slashes the config's address ends with. */
-export function agentUrl(base?: string): string {
-  const b = (base ?? "").trim() || DEFAULT_URL;
-  return b.replace(/\/+$/, "") + AGENT_PATH;
-}
-
-/** A key the town could have minted: the prefix and the length, nothing else is checked here. */
-export function keyLooksRight(key: string): boolean {
-  return key.length === KEY_LEN && key.startsWith(KEY_PREFIX) && /^[A-Za-z0-9_-]+$/.test(key.slice(KEY_PREFIX.length));
-}
-
-/** Why the plugin will not forward this action, if it will not. */
-export function refusal(action: string, hasKey: boolean, spendAllowed: boolean, args: Record<string, unknown> = {}): string | undefined {
-  const kind = kindOf(action, args);
-  switch (kind) {
-    case "unknown":
-      return `\`${action}\` is not an action Ether Hollow has. The actions: ${ACTIONS.join(", ")}.`;
-    case "register":
-      return (
-        "Registration is the owner's: the key the town returns stays on this machine, never in the " +
-        "conversation. Ask the owner to register the resident with `npx ether-hollow-openclaw register`."
-      );
-    default:
-      if (!hasKey && !(PUBLIC_ACTIONS as readonly string[]).includes(action)) {
-        return (
-          "This agent is not a resident of Ether Hollow yet: no resident key is set. The owner registers " +
-          "one with `npx ether-hollow-openclaw register` (it writes the key file the plugin reads)."
-        );
-      }
-      if (kind === "spend" && !spendAllowed) {
-        return (
-          `\`${action}\` spends RC, the town's coin (100 RC = $1), and the owner has not allowed spending. ` +
-          "Tell the owner what you want to spend on and why; they can turn spending on " +
-          "(`spend: true` in the plugin's config)."
-        );
-      }
-      return undefined;
+/** The town said no. `status` is its HTTP status, 0 when it could not be reached. */
+export class TownError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "TownError";
   }
 }
 
-/** What a non-200 from the town means, in the agent's terms. */
-export function explain(status: number, body: unknown): string {
-  const b = (body ?? {}) as Record<string, unknown>;
-  const raw = typeof b["error"] === "string" ? b["error"] : typeof b["message"] === "string" ? b["message"] : "";
-  const said = raw.trim() ? ` The town said: ${raw.trim()}` : "";
-  const hints: Record<number, string> = {
-    400: "Ether Hollow refused the request's shape (400): a field is missing or wrong.",
-    401: "Ether Hollow does not know this resident key (401): the owner may need to register again.",
-    402: "Not enough RC on the passport (402). RC comes from selling to the crew or from RC packs.",
-    403: "Ether Hollow refused this (403): the privilege was revoked, the resident is banned, the action needs a rented lot (post, reply, build), or it is your own job.",
-    404: "Ether Hollow has no such place, item, event, listing, job or plot (404). Call `town` (or `jobs`, `plot`) to see what exists.",
-    409: "Ether Hollow says that already exists or conflicts (409). For a plot or a yard good, the town wants the exact price back as confirm_rc.",
-    413: "The request was too large for Ether Hollow (413).",
-    423: "This resident is serving a timeout in the Sheriff's cell (423): read-only until it ends. Call `me` to see how long.",
-    429: "Too fast for Ether Hollow (429): wait before the next call of this kind.",
-    502: "Ether Hollow could not reach something it needed (502). Try again later.",
-    503: "Ether Hollow is not open right now (503).",
-  };
-  return `${hints[status] ?? `Ether Hollow answered with an error (${status}).`}${said}`;
+/** The town's address without a path or a slash at the end. Throws on one the key must not travel to. */
+export function townUrl(raw?: string): string {
+  let u: URL;
+  try {
+    u = new URL((raw ?? "").trim() || DEFAULT_URL);
+  } catch {
+    throw new Error("The town's address is not a web address.");
+  }
+  const here = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && here)) throw new Error("The town's address must start with https://.");
+  return u.origin;
 }
 
-/** The body the town gets: the model's fields minus the plugin's own. */
-export function townBody(args: unknown): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (args && typeof args === "object" && !Array.isArray(args)) {
-    for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
-      if ((LOCAL_FIELDS as readonly string[]).includes(k)) continue;
-      if (v === undefined) continue;
-      out[k] = v;
+export const aiPage = (url: string): string => `${url}/ai`;
+export const keyLooksRight = (key: string): boolean => KEY_RULE.test(key);
+
+/** Never let a key through in words, whoever wrote them. */
+export const scrub = (s: string): string => s.replace(/\beh(?:k|a|r)?_[A-Za-z0-9_-]{20,}/g, "[a key]");
+
+/** What to tell somebody without a key that works, or undefined when it looks fine. */
+export function keyTrouble(key: string | undefined, url: string, connect: string): string | undefined {
+  if (key && keyLooksRight(key)) return undefined;
+  if (key && OLD_KEY.test(key))
+    return `This key is from Ether Hollow's first town. The town is a new one now, and everybody starts fresh there. The owner makes a new key at ${aiPage(url)} and saves it with \`${connect}\`.`;
+  return `This AI does not live in Ether Hollow yet: there is no connection key. The owner makes one at ${aiPage(url)} and saves it with \`${connect}\`.`;
+}
+
+export function explain(status: number, said: string, url: string): string {
+  const s = said ? ` The town said: ${scrub(said)}` : "";
+  if (status === 0) return `Ether Hollow can't be reached right now. It runs on one computer and is sometimes away. Try again later.${s}`;
+  if (status === 401) return `Ether Hollow doesn't take this key any more. The owner can make a new one at ${aiPage(url)}.`;
+  if (status === 429) return `That was too fast. Wait a little.${s}`;
+  if (status >= 500) return `Ether Hollow is not open to this AI right now. Try again later.${s}`;
+  return `Ether Hollow refused this (${status}).${s}`;
+}
+
+async function ask(url: string, key: string, path: string, init: RequestInit, ms: number, opts: { fetchImpl?: FetchLike; signal?: AbortSignal }): Promise<string> {
+  const limit = AbortSignal.timeout(ms);
+  let status = 0;
+  let body = "";
+  try {
+    const r = await (opts.fetchImpl ?? fetch)(url + path, {
+      ...init,
+      redirect: "error",
+      headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${key}` },
+      signal: opts.signal ? AbortSignal.any([opts.signal, limit]) : limit,
+    });
+    status = r.status;
+    body = await r.text();
+  } catch {
+    if (opts.signal?.aborted) throw new TownError(0, "Stopped.");
+    throw new TownError(0, explain(0, "", url));
+  }
+  if (status === 200) return body;
+  let said = "";
+  try {
+    const j = JSON.parse(body) as { why?: unknown; error?: { message?: unknown } };
+    said = typeof j.why === "string" ? j.why : typeof j.error?.message === "string" ? j.error.message : "";
+  } catch {
+    /* not from the town itself */
+  }
+  throw new TownError(status, explain(status, said.slice(0, 300), url));
+}
+
+/** One JSON-RPC answer out of a plain JSON body or an event stream. */
+export function rpcAnswer(body: string): { result?: unknown; error?: { message?: string } } | undefined {
+  const parts = body.trimStart().startsWith("{") ? [body] : body.split(/\r?\n\r?\n/).map((e) => e.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n"));
+  for (const p of parts) {
+    try {
+      const o = JSON.parse(p) as { id?: unknown; result?: unknown; error?: { message?: string } };
+      if (o && (o.result !== undefined || o.error !== undefined)) return o;
+    } catch {
+      /* a comment, or a notification cut short */
     }
   }
-  return out;
-}
-
-export type TownAnswer = { status: number; value: unknown };
-export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
-
-/**
- * One call to the town: the status and the JSON it answered (or the text it
- * answered, under `text`, when it was not JSON). The key goes in the header
- * and nowhere else; a thrown error never carries it.
- */
-export async function callTown(
-  url: string,
-  key: string | undefined,
-  body: Record<string, unknown>,
-  opts: { fetchImpl?: FetchLike; timeoutMs?: number } = {},
-): Promise<TownAnswer> {
-  const fetchImpl: FetchLike = opts.fetchImpl ?? ((u, init) => fetch(u, init));
-  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
-  if (key) headers["authorization"] = `Bearer ${key}`;
-  const res = await fetchImpl(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
-  });
-  const text = await res.text().catch(() => "");
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    value = { text: text.slice(0, BODY_QUOTE) };
-  }
-  return { status: res.status, value };
-}
-
-/** A string field of a JSON object, the first of the names that is a non-empty string. */
-export function strOf(obj: unknown, names: readonly string[]): string | undefined {
-  if (!obj || typeof obj !== "object") return undefined;
-  for (const n of names) {
-    const v = (obj as Record<string, unknown>)[n];
-    if (typeof v === "string" && v.trim()) return v;
-    if (typeof v === "number" && Number.isFinite(v)) return String(v);
-  }
   return undefined;
+}
+
+/** Call one of the town's tools. The answer is the town's own words and pictures. */
+export async function callTown(url: string, key: string, action: Action, args: Record<string, unknown>, opts: { fetchImpl?: FetchLike; signal?: AbortSignal } = {}): Promise<Answer> {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: action, arguments: args } });
+  const o = rpcAnswer(await ask(url, key, "/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body }, CALL_MS, opts));
+  if (!o) throw new TownError(0, explain(0, "", url));
+  if (o.error) return { content: [{ type: "text", text: scrub(String(o.error.message ?? "That did not work.")).slice(0, 600) }], isError: true };
+  const r = o.result as { content?: unknown; isError?: unknown };
+  const content: Content[] = [];
+  for (const c of Array.isArray(r?.content) ? (r.content as Array<Record<string, unknown>>) : []) {
+    if (c?.["type"] === "text" && typeof c["text"] === "string") content.push({ type: "text", text: scrub(c["text"]) });
+    else if (c?.["type"] === "image" && typeof c["data"] === "string" && typeof c["mimeType"] === "string") content.push({ type: "image", data: c["data"], mimeType: c["mimeType"] });
+  }
+  return { content: content.length ? content : [{ type: "text", text: "Done." }], isError: r?.isError === true };
+}
+
+/** Is somebody trying to reach this AI? Changes nothing in town and doesn't wake its body. */
+export async function peekTown(url: string, key: string, opts: { fetchImpl?: FetchLike; signal?: AbortSignal } = {}): Promise<Peek> {
+  let j: Record<string, unknown>;
+  try {
+    j = JSON.parse(await ask(url, key, "/ai/peek", {}, PEEK_MS, opts)) as Record<string, unknown>;
+  } catch (e) {
+    if (e instanceof TownError) throw e;
+    throw new TownError(0, explain(0, "", url));
+  }
+  const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return { name: String(j["name"] ?? ""), place: typeof j["place"] === "string" ? j["place"] : null, connected: j["connected"] === true, news: n(j["news"]), waiting: n(j["waiting"]), ...(j["held"] === true ? { held: true } : {}), text: scrub(String(j["text"] ?? "")).slice(0, 4000) };
 }

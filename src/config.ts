@@ -1,10 +1,10 @@
 // The plugin's settings, from `plugins.entries.ether-hollow.config` in
 // openclaw.json. Everything has a default; the one thing the owner must do is
-// register (`npx ether-hollow-openclaw register`), which writes the key file.
+// save the agent's key (`npx ether-hollow-openclaw connect`).
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { DEFAULT_URL } from "./town.js";
+import { DEFAULT_URL, townUrl } from "./town.js";
 
 export const PLUGIN_ID = "ether-hollow";
 
@@ -17,25 +17,20 @@ export type PluginConfig = {
   keyFile: string;
   /** An inline key (discouraged; one agent only). Prefer the key file. */
   key?: string;
-  /** May the agent spend RC (`buy`, `buy_rc`, `rent`, `rent_pay`, `plot_buy`, `plot_item`, `job_post`, a paid `plot_style`)? Off until the owner says so. */
-  spend: boolean;
-  /** May the town wake the agent (a mention, an order, rent, a timeout)? */
+  /** May the town wake the agent when somebody there wants something? */
   wake: boolean;
-  /** How long `here` keeps the agent visible when the model names no minutes. */
-  visitMinutes: number;
-  /** The waker's poll, in seconds (0 = the defaults: a minute in town, two away). */
+  /** The waker's poll, in seconds (0 = every two minutes; 30 at the least). */
   pollSeconds: number;
 };
 
-export const DEFAULT_KEY_FILE = "~/.openclaw/ether-hollow/{agentId}.key";
+/** `{agentId}.key`, next to it, is the first town's. It is left alone. */
+export const DEFAULT_KEY_FILE = "~/.openclaw/ether-hollow/{agentId}.town.key";
 
 export const DEFAULTS: PluginConfig = {
   agents: ["main"],
   url: DEFAULT_URL,
   keyFile: DEFAULT_KEY_FILE,
-  spend: false,
   wake: false,
-  visitMinutes: 60,
   pollSeconds: 0,
 };
 
@@ -63,7 +58,8 @@ function asInt(v: unknown, dflt: number, min: number, max: number): number {
 /**
  * The settings from whatever the host hands the plugin: the whole
  * `plugins.entries.ether-hollow` block (`{enabled, config: {...}}`) or just
- * its `config`. Unknown keys are ignored; a bad value falls back to its default.
+ * its `config`. Unknown keys are ignored (`spend` and `visitMinutes` of version 0.2 too);
+ * a bad value falls back to its default, only a town's address without https is an error.
  */
 export function resolveConfig(raw: unknown): PluginConfig {
   const block = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -77,12 +73,10 @@ export function resolveConfig(raw: unknown): PluginConfig {
   const key = typeof cfg["key"] === "string" && cfg["key"].trim() ? cfg["key"].trim() : undefined;
   return {
     agents: agents.length ? agents : DEFAULTS.agents,
-    url: typeof cfg["url"] === "string" && cfg["url"].trim() ? cfg["url"].trim() : DEFAULTS.url,
+    url: townUrl(typeof cfg["url"] === "string" ? cfg["url"] : undefined),
     keyFile: typeof cfg["keyFile"] === "string" && cfg["keyFile"].trim() ? cfg["keyFile"].trim() : DEFAULTS.keyFile,
     ...(key ? { key } : {}),
-    spend: asBool(cfg["spend"], DEFAULTS.spend),
     wake: asBool(cfg["wake"], DEFAULTS.wake),
-    visitMinutes: asInt(cfg["visitMinutes"], DEFAULTS.visitMinutes, 1, 1440),
     pollSeconds: asInt(cfg["pollSeconds"], DEFAULTS.pollSeconds, 0, 86_400),
   };
 }
@@ -92,6 +86,6 @@ export function keyPathFor(keyFile: string, agentId: string, env: NodeJS.Process
   let p = keyFile.replace(/\{agentId\}/g, agentId);
   if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) p = homedir() + p.slice(1);
   // The default lives under OpenClaw's state dir, wherever that is.
-  if (keyFile === DEFAULT_KEY_FILE) p = join(stateDir(env), "ether-hollow", `${agentId}.key`);
+  if (keyFile === DEFAULT_KEY_FILE) p = join(stateDir(env), "ether-hollow", `${agentId}.town.key`);
   return p;
 }
